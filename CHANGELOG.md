@@ -6,6 +6,25 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### OMP fork (`omp-agent-tasks`, based on upstream v1.7.0)
+
+- Replace only `serve` with an authenticated loopback frontend for OMP's
+  owner-private Unix task service; no direct agy/provider execution or fallback.
+- Add catalogue task aliases, async submit/status/cancel, immutable file uploads,
+  PNG/JPEG data-image inputs, native JSON-schema output validation, durable
+  image retry identity and mandatory submission idempotency keys.
+- Wait for real per-request local owner approval. SSE emits state heartbeats
+  while waiting and final OpenAI chunks only after native completion; usage is
+  reported only when supplied by the native run. Disconnect cancels the exact
+  chat job, never a replacement.
+- Add optional existing authenticated HTTPS ContextForge MCP transport, limited
+  to five task tools; no new OAuth flow, public ingress or self-approval route.
+  Discovery accepts native underscore and gateway-slugified hyphen names while
+  rejecting ambiguity; bounded HTTP responses close detached sockets on errors.
+- Add isolated frontend/transport regressions and optional pinned `[omp]` schema
+  dependency. Preserve other upstream CLI/library/MCP entrypoints and MIT
+  attribution. Upstream release history below is unchanged.
+
 ## [1.7.0] — 2026-11-28
 
 ### Added

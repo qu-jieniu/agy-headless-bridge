@@ -29,6 +29,21 @@ for Claude Code and Codex and two synthetic demos.
 </div>
 
 ---
+## OMP fork override (`omp-agent-tasks`, based on upstream v1.7.0)
+
+This MIT-licensed fork preserves the upstream library, prompt CLI and MCP
+entrypoints below. **Only `serve` is replaced**: it is a single-owner, loopback
+OpenAI/task frontend for OMP's private whole-agent task service. It never starts
+`agy` directly, handles Google credentials, rotates accounts or falls back to
+the upstream runner. Upstream commands elsewhere in this README are not this
+approval boundary; do not expose them as substitutes for it.
+
+See [owner-approved task frontend](#owner-approved-task-frontend-fork-override)
+for installation, approvals and the optional existing authenticated MCP
+transport. This is task compatibility, not a raw model proxy or a model step
+for an external agent loop: official unmodified `agy` retains its own tools
+and execution loop. No direct public OpenAI route is provided.
+
 
 ## TL;DR — the problem, before & after
 
@@ -458,21 +473,137 @@ systems. File-based `--heartbeat` requires a scratch workspace and is
 unavailable with the guard. MCP elapsed-time progress still works.
 [Google Antigravity terminal sandbox documentation](https://antigravity.google/docs/sandbox-mode).
 
-### Local OpenAI-compatible HTTP proxy
+### Owner-approved task frontend (fork override)
 
-Set `AGY_BRIDGE_API_KEY` to a local secret before starting the proxy.
+Install this checkout, not the upstream PyPI package:
 
 ```bash
+python -m pip install -e '.[omp]'
+export AGY_BRIDGE_API_KEY='a-long-local-secret-without-spaces'
+# Default: ~/.omp/gemini-task/service.sock
+export GEMINI_TASK_SOCKET="$HOME/.omp/gemini-task/service.sock"
+agy-headless-bridge serve --port 8080 --wait-timeout 1800
+```
+
+The owner service is supplied by the sibling OMP deployment, not this package:
+`~/.containers/omp-web/gemini-task/install.sh` installs/starts only the new
+`omp-gemini-task.service` Unix-socket service. For an isolated foreground run:
+`bun ~/.containers/omp-web/gemini-task/daemon.ts`. Configure named repositories
+in the owner-private, mode-0600 `~/.omp/gemini-task/service.json`, for example
+`{"repositories":{"omp-web":"/home/jieniu/.containers/omp-web"}}`. Omit `repo`
+for an empty private workspace. Remote callers cannot provide host paths,
+includes, proposal/edit mode or approval.
+
+`AGY_BRIDGE_API_KEY` is mandatory. Bind is always `127.0.0.1`; Host must be
+`127.0.0.1:PORT` or `localhost:PORT`, and browser Origin requests are refused.
+Use `http://127.0.0.1:8080/v1` with that Bearer API key. No CORS, public bind,
+arbitrary proxy, `/native` or `/approve` route exists.
+
+| Route | Contract |
+|---|---|
+| `GET /v1/models` | Exact owner-service `task/<account>/<agy-model>` aliases, never raw model aliases |
+| `POST /v1/tasks` | Async task JSON; returns 202 Job, initially `awaiting_approval` |
+| `GET /v1/tasks/UUID` | Durable job state and terminal result |
+| `DELETE /v1/tasks/UUID` | Cancel that pending/running job and wait for termination |
+| `POST /v1/chat/completions` | One whole-agent task, with real approval/execution wait |
+| `POST /v1/files` | Immutable upload; multipart `file` plus optional `purpose`, or JSON `{filename,mime,data}` (base64) |
+
+Both chat and async submit **require `Idempotency-Key`**, 1–128 characters from
+`A-Za-z0-9_.:-`. Reuse the same key and exact semantic payload after network
+failure; different payloads return 409. Never automatically choose a new key.
+A private SQLite ledger (`~/.omp/gemini-task/bridge-idempotency.sqlite`,
+override `AGY_BRIDGE_LEDGER`) preserves image upload IDs across retries and
+adapter restarts without storing prompts. Keep it with this frontend; deleting
+it loses image retry identity. It is bounded at 100,000 records and fails full.
+Changing the selected backend with a previously used key fails closed.
+
+```bash
+curl http://127.0.0.1:8080/v1/tasks \
+  -H "Authorization: Bearer $AGY_BRIDGE_API_KEY" \
+  -H 'Content-Type: application/json' -H 'Idempotency-Key: review-001' \
+  -d '{"model":"task/jieniuu8/gemini-4-neon-medium","prompt":"Explain this repository","repo":"omp-web"}'
+```
+
+On the **server**, the local owner inspects the exact task, then explicitly
+approves its full digest; remote clients cannot self-approve:
+
+```bash
+bun ~/.containers/omp-web/gemini-task/cli.ts show TASK_UUID
+bun ~/.containers/omp-web/gemini-task/cli.ts approve TASK_UUID --digest FULL_SHA256
+bun ~/.containers/omp-web/gemini-task/cli.ts status TASK_UUID
+# Optional, explicit cancellation:
+bun ~/.containers/omp-web/gemini-task/cli.ts cancel TASK_UUID
+```
+
+Async task bodies accept `model` (catalogue alias), `prompt`, named `repo`,
+matching optional `account`, `mode:"read"`, `context`, immutable `file_ids`,
+explicit `conversation_id`, `timeout_sec` (integer 60–1800) and optional
+`schema`. Chat accepts `model`, `messages`, `n:1`, `stream`, optional
+`stream_options:{"include_usage":true}`, `response_format`, and extra
+`task:{repo,account,mode,context,file_ids,conversation_id,timeout_sec}`.
+The final user message is the task prompt; preceding system/developer/user/
+assistant messages are quoted plain context, not native system overrides.
+Conversation reuse occurs only with an explicit `task.conversation_id`.
+
+Vision accepts user-message `image_url` parts with **PNG/JPEG base64 data URLs
+only**, alongside text parts. URL fetching, local file URLs, `detail` controls,
+tool messages/calls, caller tools/functions, sampling parameters (`temperature`,
+`top_p`, `seed`), token limits and other unsupported fields are rejected, not
+silently ignored. Uploads accept PNG/JPEG (signature checked), plain text,
+Markdown, JSON and PDF, at most 20 MiB/file, eight files/64 MiB per task;
+the owner service enforces final combined limits. Chat/upload HTTP bodies are
+capped at 28 MiB; ordinary task JSON at 2 MiB.
+
+`response_format` is `{"type":"text"}` or
+`{"type":"json_schema","json_schema":{"name":"result","strict":true,"schema":{...}}}`.
+Schemas are capped at 64 KiB; only document-local references are allowed.
+JSON completion content is emitted only from native `structured_output` that
+validates against the requested schema; it is never guessed from prose.
+Usage is included only for actual native integer input/output counts.
+
+Chat waits through `awaiting_approval` and `running`, with a bounded total wait
+(default/max 1800 seconds, including approval); a pending task is never an
+assistant answer. Streaming immediately returns `X-Task-ID` and SSE heartbeat
+comments, then final OpenAI answer chunks and `[DONE]` only after completion.
+It does not stream thinking/tool arguments or pretend token-by-token progress.
+Errors after SSE headers are error events followed by `[DONE]`. Nonstream
+responses/errors carry `X-Task-ID` once known. A wait deadline returns an error
+with that existing task ID; inspect/cancel it rather than submitting anew.
+Chat client disconnect cancels the exact job, including if this request was
+attached to a same-key retry; use async tasks when detached execution is needed.
+Status-read disconnects do not cancel tasks.
+
+#### Optional existing authenticated ContextForge MCP transport
+
+On an owner's client device, configure an **existing** authenticated MCP
+endpoint/access token instead of a local Unix service:
+
+```bash
+export AGY_BRIDGE_MCP_URL='https://your-existing-private-mcp-endpoint/mcp'
+export AGY_BRIDGE_MCP_TOKEN_FILE="$HOME/.config/agy-bridge/contextforge-access-token"
+# Token file must be owner-owned, regular, not a symlink, mode 0600.
+# Optional exact prefix if native tool suffixes are ambiguous:
+export AGY_BRIDGE_MCP_TOOL_PREFIX='omp-'
 agy-headless-bridge serve --port 8080
 ```
 
-Use `http://127.0.0.1:8080/v1` as the base URL and the same secret as the
-Bearer API key. The proxy serves `GET /v1/models` and
-`POST /v1/chat/completions`. It accepts text messages and returns one
-completion with usage when AGY supplies it. `stream: true` sends SSE chunks once
-AGY finishes. The proxy supports plaintext chat and uses AGY plan mode without
-attaching a workspace. Tool calls, multimodal messages, and structured output
-are outside the supported API.
+Only HTTPS without embedded credentials/fragments is accepted. This transport
+initializes MCP, discovers uniquely named native `gemini_task_submit`,
+`gemini_task_status`, `gemini_task_cancel`, `gemini_task_upload` and
+`gemini_task_models` tools, and calls only those five. The optional prefix is
+concatenated literally with each native name or its hyphenated canonical form
+(for example `omp-gemini-task-submit`). Ambiguous matches are rejected.
+No OAuth login/refresh flow,
+Google token access, new public ingress, or local fallback is implemented.
+401/403 fails closed; renew the existing boundary access token yourself.
+Remote upload base64 is capped at **512 KiB** (about 384 KiB binary) per file
+to fit ContextForge's 1 MiB request boundary; oversized data images are rejected.
+Task submission still requires separate exact-digest owner approval on the
+server. This code does not activate any production MCP allowlist or route.
+
+No live provider round-trip is claimed by the fork's isolated fixture tests.
+Upstream history and contributors remain credited below and in `CHANGELOG.md`;
+the original [MIT license](LICENSE) is retained.
 
 ---
 

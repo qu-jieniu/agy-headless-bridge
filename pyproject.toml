@@ -23,6 +23,7 @@ dependencies = ["pywinpty>=2.0 ; sys_platform == 'win32'"]
 
 [project.optional-dependencies]
 dev = ["pytest>=7"]
+omp = ["jsonschema==4.25.1"]
 
 [project.scripts]
 agy-headless-bridge = "agy_headless_bridge.__main__:main"
