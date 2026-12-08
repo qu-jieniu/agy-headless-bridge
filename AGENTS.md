@@ -77,3 +77,21 @@ This repository uses a local-only Obsidian vault located at `obsidian-memory/` (
 - **Senior Software Architect Subagent** (`.claude/agents/senior-software-architect.md`): Delegate high-level system design, multi-file refactoring strategy, and trade-off analysis.
 - **Antigravity CLI (agy)**: For browser-based checks, live MCP tool usage, and bulk file generations. Prefer fast models (`Gemini 3.8 Flash`) for low-cost execution.
 - **Note on agent-harness**: The legacy `agent-harness` is excluded; rely on native tools, direct CLI/MCP bridges, and lightweight subagent delegation.
+
+## Owner fork: OMP task compatibility
+
+Branch `omp-agent-tasks` is based on upstream v1.7.0. The owner-approved `serve`
+contract now forwards only to the owner-private OMP task service or the existing
+ContextForge MCP boundary; it must never fall back to direct agy execution.
+Other upstream library/CLI entrypoints remain intact. Use `.[omp]` with the
+committed uv lock for this frontend.
+
+Every external task awaits exact-request local owner approval. Do not add an
+approval/native route, arbitrary host paths, remote URL downloads, caller tools,
+Google credentials, account rotation or a direct public listener. agy's own
+agent loop stays in the separate existing OMP executor.
+
+The parent's `omp-web/gemini-task/README.md` owns service setup/approval/runtime
+contracts. Fork tests cover OpenAI formatting and Unix/ContextForge transports;
+they do not establish live Google inference or terms compliance. RTK is absent
+on this host; focused checks were run directly rather than claiming RTK use.
